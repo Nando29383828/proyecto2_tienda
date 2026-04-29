@@ -1,0 +1,46 @@
+version: '3.9'
+
+services:
+
+  db:
+    image: postgres:16
+    container_name: postgres_proyecto2
+
+    restart: always
+
+    environment:
+      POSTGRES_USER: proy2
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: tienda_db
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - ./database:/docker-entrypoint-initdb.d
+
+  backend:
+    build: ./backend
+
+    ports:
+      - "3000:3000"
+
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: proy2
+      DB_PASSWORD: secret
+      DB_NAME: tienda_db
+
+    depends_on:
+      - db
+
+  frontend:
+    build: ./frontend
+
+    ports:
+      - "5173:5173"
+
+    depends_on:
+      - backend
+
