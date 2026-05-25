@@ -1,430 +1,352 @@
-const express = require('express');
-const cors = require('cors');
-const { Pool } = require('pg');
+const express = require("express");
+const cors = require("cors");
+const session = require("express-session");
+const dotenv = require("dotenv");
+const { PrismaClient } = require("@prisma/client");
+
+dotenv.config();
 
 const app = express();
+const prisma = new PrismaClient();
 
-app.use(cors());
+app.use(cors({
+  origin: true,
+  credentials: true
+}));
+
 app.use(express.json());
 
-const pool = new Pool({
-  host: process.env.DB_HOST,
-  port: process.env.DB_PORT,
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME
-});
+app.use(
+  session({
+    secret: process.env.SESSION_SECRET || "proyecto3_secret",
+    resave: false,
+    saveUninitialized: false
+  })
+);
 
-app.get('/', (req, res) => {
-  res.send('Backend funcionando');
-});
-
-// =============================
-// PRODUCTOS
-// =============================
-
-app.get('/productos', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT 
-        p.id,
-        p.nombre,
-        p.precio,
-        p.stock,
-        p.categoria_id,
-        c.nombre AS categoria
-      FROM productos p
-      JOIN categorias c ON p.categoria_id = c.id
-      ORDER BY p.id;
-    `);
-
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al obtener productos' });
+function requireLogin(req, res, next) {
+  if (!req.session.user) {
+    return res.status(401).json({ error: "Debe iniciar sesión" });
   }
-});
+  next();
+}
 
-app.post('/productos', async (req, res) => {
-  try {
-    const { nombre, precio, stock, categoria_id } = req.body;
-
-    const result = await pool.query(
-      `INSERT INTO productos (nombre, precio, stock, categoria_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING *`,
-      [nombre, precio, stock, categoria_id]
-    );
-
-    res.json(result.rows[0]);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al crear producto' });
-  }
-});
-
-app.put('/productos/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { nombre, precio, stock, categoria_id } = req.body;
-
-    const result = await pool.query(
-      `UPDATE productos
-       SET nombre = $1,
-           precio = $2,
-           stock = $3,
-           categoria_id = $4
-       WHERE id = $5
-       RETURNING *`,
-      [nombre, precio, stock, categoria_id, id]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Producto no encontrado' });
+function requireRole(...rolesPermitidos) {
+  return (req, res, next) => {
+    if (!req.session.user) {
+      return res.status(401).json({ error: "Debe iniciar sesión" });
     }
 
-    res.json(result.rows[0]);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al actualizar producto' });
-  }
+    if (!rolesPermitidos.includes(req.session.user.rol)) {
+      return res.status(403).json({ error: "No tiene permisos para esta acción" });
+    }
+
+    next();
+  };
+}
+
+app.get("/", (req, res) => {
+  res.json({ message: "Backend Proyecto 3 funcionando" });
 });
 
-app.delete('/productos/:id', async (req, res) => {
+app.post("/login", async (req, res) => {
   try {
-    const { id } = req.params;
+    const { username, password } = req.body;
 
-    const result = await pool.query(
-      `DELETE FROM productos
-       WHERE id = $1
-       RETURNING *`,
-      [id]
-    );
+    const usuario = await prisma.usuarios.findUnique({
+      where: { username }
+    });
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Producto no encontrado' });
+    if (!usuario || usuario.password !== password) {
+      return res.status(401).json({ error: "Credenciales inválidas" });
     }
+
+    req.session.user = {
+      id: usuario.id,
+      username: usuario.username,
+      rol: usuario.rol,
+      empleado_id: usuario.empleado_id
+    };
 
     res.json({
-      mensaje: 'Producto eliminado correctamente',
-      producto: result.rows[0]
+      message: "Login exitoso",
+      user: req.session.user
     });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al eliminar producto' });
+    res.status(500).json({ error: error.message });
   }
 });
 
-// =============================
-// CLIENTES
-// =============================
-
-app.get('/clientes', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT id, nombre, correo, telefono
-      FROM clientes
-      ORDER BY id;
-    `);
-
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al obtener clientes' });
-  }
+app.post("/logout", requireLogin, (req, res) => {
+  req.session.destroy(() => {
+    res.json({ message: "Sesión cerrada correctamente" });
+  });
 });
 
-app.post('/clientes', async (req, res) => {
-  try {
-    const { nombre, correo, telefono } = req.body;
-
-    const result = await pool.query(
-      `INSERT INTO clientes (nombre, correo, telefono)
-       VALUES ($1, $2, $3)
-       RETURNING *`,
-      [nombre, correo, telefono]
-    );
-
-    res.json(result.rows[0]);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al crear cliente' });
-  }
+app.get("/me", requireLogin, (req, res) => {
+  res.json(req.session.user);
 });
 
-app.put('/clientes/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { nombre, correo, telefono } = req.body;
+app.get(
+  "/productos",
+  requireRole("admin", "gerente", "vendedor", "inventario", "reportes"),
+  async (req, res) => {
+    try {
+      const productos = await prisma.productos.findMany({
+        include: {
+          categorias: true,
+          proveedores: true
+        }
+      });
 
-    const result = await pool.query(
-      `UPDATE clientes
-       SET nombre = $1,
-           correo = $2,
-           telefono = $3
-       WHERE id = $4
-       RETURNING *`,
-      [nombre, correo, telefono, id]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Cliente no encontrado' });
+      res.json(productos);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
     }
-
-    res.json(result.rows[0]);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al actualizar cliente' });
   }
-});
+);
 
-app.delete('/clientes/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
+app.post(
+  "/productos",
+  requireRole("admin", "gerente", "inventario"),
+  async (req, res) => {
+    try {
+      const { nombre, precio, stock, categoria_id, proveedor_id } = req.body;
 
-    const result = await pool.query(
-      `DELETE FROM clientes
-       WHERE id = $1
-       RETURNING *`,
-      [id]
-    );
+      const producto = await prisma.productos.create({
+        data: {
+          nombre,
+          precio,
+          stock,
+          categoria_id,
+          proveedor_id
+        }
+      });
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Cliente no encontrado' });
+      res.json(producto);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
     }
-
-    res.json({
-      mensaje: 'Cliente eliminado correctamente',
-      cliente: result.rows[0]
-    });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al eliminar cliente' });
   }
-});
+);
 
-// =============================
-// VENTAS
-// =============================
+app.put(
+  "/productos/:id",
+  requireRole("admin", "gerente", "inventario"),
+  async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const { nombre, precio, stock, categoria_id, proveedor_id } = req.body;
 
-app.get('/ventas', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT
-        v.id,
-        v.fecha,
-        v.total,
-        c.nombre AS cliente,
-        e.nombre AS empleado
-      FROM ventas v
-      JOIN clientes c ON v.cliente_id = c.id
-      JOIN empleados e ON v.empleado_id = e.id
-      ORDER BY v.id;
-    `);
+      const producto = await prisma.productos.update({
+        where: { id },
+        data: {
+          nombre,
+          precio,
+          stock,
+          categoria_id,
+          proveedor_id
+        }
+      });
 
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al obtener ventas' });
-  }
-});
-
-app.post('/ventas', async (req, res) => {
-  const client = await pool.connect();
-
-  try {
-    const { cliente_id, empleado_id, productos } = req.body;
-
-    await client.query('BEGIN');
-
-    let total = 0;
-
-    for (const item of productos) {
-      const productoResult = await client.query(
-        `SELECT id, nombre, precio, stock
-         FROM productos
-         WHERE id = $1`,
-        [item.producto_id]
-      );
-
-      if (productoResult.rows.length === 0) {
-        throw new Error(`Producto con id ${item.producto_id} no existe`);
-      }
-
-      const producto = productoResult.rows[0];
-
-      if (producto.stock < item.cantidad) {
-        throw new Error(`Stock insuficiente para ${producto.nombre}`);
-      }
-
-      total += Number(producto.precio) * Number(item.cantidad);
+      res.json(producto);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
     }
+  }
+);
 
-    const ventaResult = await client.query(
-      `INSERT INTO ventas (cliente_id, empleado_id, total)
-       VALUES ($1, $2, $3)
-       RETURNING *`,
-      [cliente_id, empleado_id, total]
-    );
+app.delete(
+  "/productos/:id",
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const id = Number(req.params.id);
 
-    const venta = ventaResult.rows[0];
+      await prisma.productos.delete({
+        where: { id }
+      });
 
-    for (const item of productos) {
-      const productoResult = await client.query(
-        `SELECT precio
-         FROM productos
-         WHERE id = $1`,
-        [item.producto_id]
-      );
-
-      const precio = Number(productoResult.rows[0].precio);
-      const subtotal = precio * Number(item.cantidad);
-
-      await client.query(
-        `INSERT INTO detalle_ventas (venta_id, producto_id, cantidad, subtotal)
-         VALUES ($1, $2, $3, $4)`,
-        [venta.id, item.producto_id, item.cantidad, subtotal]
-      );
-
-      await client.query(
-        `UPDATE productos
-         SET stock = stock - $1
-         WHERE id = $2`,
-        [item.cantidad, item.producto_id]
-      );
+      res.json({ message: "Producto eliminado" });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
     }
-
-    await client.query('COMMIT');
-
-    res.json({
-      mensaje: 'Venta registrada correctamente',
-      venta
-    });
-  } catch (error) {
-    await client.query('ROLLBACK');
-
-    console.error(error);
-    res.status(400).json({
-      error: 'Error al registrar venta',
-      detalle: error.message
-    });
-  } finally {
-    client.release();
   }
-});
+);
 
-// =============================
-// REPORTES SQL
-// =============================
-
-// JOIN + GROUP BY + agregaciones
-app.get('/reportes/productos-por-categoria', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT 
-        c.nombre AS categoria,
-        COUNT(p.id) AS cantidad_productos,
-        SUM(p.stock) AS stock_total,
-        AVG(p.precio) AS precio_promedio
-      FROM categorias c
-      JOIN productos p ON p.categoria_id = c.id
-      GROUP BY c.nombre
-      ORDER BY c.nombre;
-    `);
-
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al generar reporte de productos por categoría' });
+app.get(
+  "/clientes",
+  requireRole("admin", "gerente", "vendedor", "reportes"),
+  async (req, res) => {
+    try {
+      const clientes = await prisma.clientes.findMany();
+      res.json(clientes);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
   }
-});
+);
 
-// VIEW usada por backend
-app.get('/reportes/vista-ventas', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT venta_id, fecha, cliente, empleado, total
-      FROM vista_resumen_ventas
-      ORDER BY venta_id;
-    `);
+app.post(
+  "/clientes",
+  requireRole("admin", "gerente", "vendedor"),
+  async (req, res) => {
+    try {
+      const { nombre, correo, telefono } = req.body;
 
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al consultar la vista de ventas' });
+      const cliente = await prisma.clientes.create({
+        data: {
+          nombre,
+          correo,
+          telefono
+        }
+      });
+
+      res.json(cliente);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
   }
-});
+);
 
-// Subquery 1: productos con precio mayor al promedio
-app.get('/reportes/productos-sobre-promedio', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT id, nombre, precio, stock
-      FROM productos
-      WHERE precio > (
-        SELECT AVG(precio)
-        FROM productos
-      )
-      ORDER BY precio DESC;
-    `);
+app.post(
+  "/sp/productos",
+  requireRole("admin", "gerente", "inventario"),
+  async (req, res) => {
+    try {
+      const { nombre, precio, stock, categoria_id, proveedor_id } = req.body;
 
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al consultar productos sobre promedio' });
+      await prisma.$executeRaw`
+        CALL sp_crear_producto(
+          ${nombre}::varchar,
+          ${precio}::numeric,
+          ${stock}::int,
+          ${categoria_id}::int,
+          ${proveedor_id}::int
+        )
+      `;
+
+      res.json({ message: "Producto creado por stored procedure" });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
   }
-});
+);
 
-// Subquery 2: clientes que han comprado
-app.get('/reportes/clientes-con-compras', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT id, nombre, correo, telefono
-      FROM clientes
-      WHERE id IN (
-        SELECT cliente_id
-        FROM ventas
-      )
-      ORDER BY id;
-    `);
+app.post(
+  "/sp/stock",
+  requireRole("admin", "gerente", "inventario"),
+  async (req, res) => {
+    try {
+      const { producto_id, cantidad } = req.body;
 
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al consultar clientes con compras' });
+      await prisma.$executeRaw`
+        CALL sp_actualizar_stock(${producto_id}::int, ${cantidad}::int)
+      `;
+
+      res.json({ message: "Stock actualizado por stored procedure" });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
   }
-});
+);
 
-// CTE: productos más vendidos
-app.get('/reportes/top-productos-cte', async (req, res) => {
-  try {
-    const result = await pool.query(`
-      WITH ventas_por_producto AS (
-        SELECT
-          p.id,
-          p.nombre,
-          SUM(dv.cantidad) AS unidades_vendidas,
-          SUM(dv.subtotal) AS total_vendido
-        FROM productos p
-        JOIN detalle_ventas dv ON p.id = dv.producto_id
-        GROUP BY p.id, p.nombre
-      )
-      SELECT *
-      FROM ventas_por_producto
-      ORDER BY unidades_vendidas DESC;
-    `);
+app.post(
+  "/sp/clientes",
+  requireRole("admin", "gerente", "vendedor"),
+  async (req, res) => {
+    try {
+      const { nombre, correo, telefono } = req.body;
 
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Error al consultar top productos con CTE' });
+      await prisma.$executeRaw`
+        CALL sp_registrar_cliente(${nombre}::varchar, ${correo}::varchar, ${telefono}::varchar)
+      `;
+
+      res.json({ message: "Cliente registrado por stored procedure" });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
   }
-});
+);
 
-// =============================
-// SERVIDOR
-// =============================
+app.delete(
+  "/sp/productos/:id",
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const producto_id = Number(req.params.id);
 
-app.listen(3000, () => {
-  console.log('Servidor backend corriendo en puerto 3000');
+      await prisma.$executeRaw`
+        CALL sp_eliminar_producto(${producto_id}::int)
+      `;
+
+      res.json({ message: "Producto eliminado por stored procedure" });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+app.post(
+  "/sp/ventas",
+  requireRole("admin", "gerente", "vendedor"),
+  async (req, res) => {
+    try {
+      const { cliente_id, producto_id, cantidad } = req.body;
+      const empleado_id = req.session.user.empleado_id;
+
+      const result = await prisma.$queryRaw`
+        CALL sp_registrar_venta(
+          ${cliente_id}::int,
+          ${empleado_id}::int,
+          ${producto_id}::int,
+          ${cantidad}::int,
+          NULL,
+          NULL
+        )
+      `;
+
+      res.json({
+        message: "Stored procedure ejecutado",
+        result
+      });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+app.get(
+  "/reportes/ventas",
+  requireRole("admin", "gerente", "reportes"),
+  async (req, res) => {
+    try {
+      const reporte = await prisma.$queryRaw`
+        SELECT 
+          v.id AS venta_id,
+          v.fecha,
+          c.nombre AS cliente,
+          e.nombre AS empleado,
+          p.nombre AS producto,
+          dv.cantidad,
+          dv.subtotal
+        FROM ventas v
+        JOIN clientes c ON c.id = v.cliente_id
+        JOIN empleados e ON e.id = v.empleado_id
+        JOIN detalle_ventas dv ON dv.venta_id = v.id
+        JOIN productos p ON p.id = dv.producto_id
+        ORDER BY v.fecha DESC
+      `;
+
+      res.json(reporte);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+const PORT = process.env.PORT || 3000;
+
+app.listen(PORT, () => {
+  console.log(`Servidor corriendo en puerto ${PORT}`);
 });

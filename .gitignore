@@ -5,3 +5,11 @@ frontend/node_modules
 dist
 build
 .DS_Store
+
+/generated/prisma
+backend/.env
+cookies.txt
+cookies_reportes.txt
+backend/.env
+cookies.txt
+cookies_reportes.txt

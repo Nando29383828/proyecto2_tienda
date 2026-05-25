@@ -1,0 +1,84 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model categorias {
+  id        Int         @id @default(autoincrement())
+  nombre    String
+  productos productos[]
+}
+
+model proveedores {
+  id        Int         @id @default(autoincrement())
+  nombre    String
+  telefono  String?
+  correo    String?
+  productos productos[]
+}
+
+model productos {
+  id             Int       @id @default(autoincrement())
+  nombre         String
+  precio         Decimal
+  stock          Int
+  categoria_id   Int?
+  proveedor_id   Int?
+
+  categorias     categorias?  @relation(fields: [categoria_id], references: [id])
+  proveedores    proveedores? @relation(fields: [proveedor_id], references: [id])
+  detalle_ventas detalle_ventas[]
+}
+
+model clientes {
+  id       Int      @id @default(autoincrement())
+  nombre   String
+  correo   String?
+  telefono String?
+  ventas   ventas[]
+}
+
+model empleados {
+  id       Int      @id @default(autoincrement())
+  nombre   String
+  puesto   String?
+  ventas   ventas[]
+  usuarios usuarios[]
+}
+
+model ventas {
+  id          Int       @id @default(autoincrement())
+  cliente_id  Int?
+  empleado_id Int?
+  fecha       DateTime? @default(now())
+  total       Decimal?
+
+  clientes       clientes?        @relation(fields: [cliente_id], references: [id])
+  empleados      empleados?       @relation(fields: [empleado_id], references: [id])
+  detalle_ventas detalle_ventas[]
+}
+
+model detalle_ventas {
+  id          Int     @id @default(autoincrement())
+  venta_id    Int?
+  producto_id Int?
+  cantidad    Int
+  subtotal    Decimal
+
+  ventas    ventas?    @relation(fields: [venta_id], references: [id])
+  productos productos? @relation(fields: [producto_id], references: [id])
+}
+
+model usuarios {
+  id          Int       @id @default(autoincrement())
+  username    String    @unique
+  password    String
+  rol         String
+  empleado_id Int?
+
+  empleados empleados? @relation(fields: [empleado_id], references: [id])
+}
